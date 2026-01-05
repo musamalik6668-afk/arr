@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>AR Test Mode</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/examples/js/controls/OrbitControls.js"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; color: white; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #video { position: absolute; width: 100%; height: 100%; object-fit: cover; display: none; transform: scaleX(-1); }
+        
+        #ui { position: fixed; bottom: 30px; width: 100%; display: flex; justify-content: center; gap: 15px; z-index: 100; }
+        button { padding: 15px 25px; border-radius: 30px; border: none; cursor: pointer; font-weight: bold; background: #333; color: white; box-shadow: 0 4px 10px rgba(0,0,0,0.5); transition: 0.3s; }
+        button.active { background: #00ff88; color: black; }
+
+        #loader { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 1000; }
+        .progress-bar { width: 200px; height: 10px; background: #222; border-radius: 5px; margin-top: 15px; border: 1px solid #444; overflow: hidden; }
+        #progress-fill { width: 0%; height: 100%; background: #00ff88; transition: width 0.3s; }
+    </style>
+</head>
+<body>
+
+    <div id="loader">
+        <p id="load-msg">Downloading Test Asset...</p>
+        <div class="progress-bar"><div id="progress-fill"></div></div>
+    </div>
+
+    <video id="video" playsinline></video>
+    <canvas id="three-canvas"></canvas>
+
+    <div id="ui">
+        <button id="btn-360" class="active" onclick="switchView('360')">360° VIEW</button>
+        <button id="btn-ar" onclick="switchView('ar')">AR TRY-ON</button>
+    </div>
+
+    <script>
+        let currentMode = '360';
+        let shirt = null; // This will hold the test helmet
+        let cameraTracker = null;
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 3;
+
+        const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('three-canvas'), alpha: true, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        scene.add(new THREE.AmbientLight(0xffffff, 2));
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+
+        // --- LOAD THE EXTERNAL TEST MODEL ---
+        const loader = new THREE.GLTFLoader();
+        const testURL = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/DamagedHelmet/glTF-Binary/DamagedHelmet.glb';
+
+        loader.load(testURL, (gltf) => {
+            shirt = gltf.scene;
+            scene.add(shirt);
+            document.getElementById('loader').style.display = 'none';
+        }, (xhr) => {
+            const percent = (xhr.loaded / xhr.total) * 100;
+            document.getElementById('progress-fill').style.width = percent + "%";
+            document.getElementById('load-msg').innerText = "Loading Test Model: " + Math.round(percent) + "%";
+        });
+
+        const pose = new Pose({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+        pose.setOptions({ modelComplexity: 0, minDetectionConfidence: 0.5 });
+        pose.onResults((res) => {
+            if (currentMode !== 'ar' || !res.poseLandmarks || !shirt) return;
+            const L = res.poseLandmarks[11], R = res.poseLandmarks[12];
+            
+            // Positioning the asset on your chest/shoulders
+            shirt.position.set(((L.x + R.x)/2 - 0.5) * -4, (-(L.y + R.y)/2 + 0.5) * 4, -1);
+            const scale = Math.abs(L.x - R.x) * 3; // Adjusted scale for the helmet
+            shirt.scale.set(scale, scale, scale);
+            shirt.rotation.set(0, 0, 0);
+        });
+
+        async function switchView(mode) {
+            currentMode = mode;
+            document.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+            
+            if (mode === '360') {
+                document.getElementById('btn-360').classList.add('active');
+                document.getElementById('video').style.display = 'none';
+                controls.enabled = true;
+                if(shirt) shirt.position.set(0,0,0);
+            } else {
+                document.getElementById('btn-ar').classList.add('active');
+                document.getElementById('video').style.display = 'block';
+                controls.enabled = false;
+                
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                document.getElementById('video').srcObject = stream;
+                document.getElementById('video').play();
+
+                if (!cameraTracker) {
+                    cameraTracker = new Camera(document.getElementById('video'), {
+                        onFrame: async () => { await pose.send({ image: document.getElementById('video') }); }
+                    });
+                    cameraTracker.start();
+                }
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(currentMode === '360') controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
